@@ -65,14 +65,50 @@ def is_false(env_var: str) -> bool:
     return os.getenv(env_var, "").lower() == "false"
 
 
-def has_claude_auth() -> bool:
-    """Check if Claude API authentication is configured (direct or Vertex)."""
+DEFAULT_ENMAAS_BASE_URL = "https://api.enmaas.devshift.net/v1"
+DEFAULT_ENMAAS_MODEL = "rits/deepseek-ai/DeepSeek-V4.1-Flash-1017"
+DEFAULT_ENMAAS_FALLBACKS = "rits/meta-models/Muse-Spark-Open-816B-A42B-NVFP4,rits/zai-org/glm-5-3"
+
+
+def enmaas_api_key() -> str:
+    """EnMaaS key (Atlas-issued). Accepts the CI/library env name too."""
+    return os.getenv("ENMAAS_API_KEY") or os.getenv("TFA_ENMAAS_API_KEY") or ""
+
+
+def agent_provider() -> str:
+    """Deep-analysis agent provider: enmaas (default), vertex, or anthropic."""
+    forced = os.getenv("ATFA_AGENT_PROVIDER", "").strip().lower()
+    if forced:
+        return forced
+    if enmaas_api_key():
+        return "enmaas"
+    if os.getenv("CLAUDE_CODE_USE_VERTEX", "").lower() in ("1", "true") and \
+            os.getenv("ANTHROPIC_VERTEX_PROJECT_ID") and os.getenv("CLOUD_ML_REGION"):
+        return "vertex"
     if os.getenv("ANTHROPIC_API_KEY"):
-        return True
-    if os.getenv("CLAUDE_CODE_USE_VERTEX", "").lower() in ("1", "true"):
-        if os.getenv("ANTHROPIC_VERTEX_PROJECT_ID") and os.getenv("CLOUD_ML_REGION"):
-            return True
-    return False
+        return "anthropic"
+    return ""
+
+
+def has_claude_auth() -> bool:
+    """Check if a deep-analysis agent provider is configured."""
+    return agent_provider() != ""
+
+
+def enmaas_model_chain() -> list:
+    """Ordered free hosted model chain (primary + fallbacks); enforces rits/ only."""
+    primary = os.getenv("ATFA_MODEL", DEFAULT_ENMAAS_MODEL).strip()
+    extra = os.getenv("ATFA_MODEL_FALLBACKS", DEFAULT_ENMAAS_FALLBACKS)
+    chain = []
+    for model in [primary] + [m.strip() for m in extra.split(",") if m.strip()]:
+        if not model.startswith("rits/"):
+            raise SystemExit(
+                f"ATFA model '{model}' is not a hosted/free EnMaaS model "
+                "(must start with 'rits/'); budgeted commercial models are not allowed"
+            )
+        if model not in chain:
+            chain.append(model)
+    return chain
 
 
 def _validate_slack_tokens(xoxc: str, xoxd: str) -> tuple[bool, str]:
@@ -173,6 +209,48 @@ def configure_mcp_servers():
     claude_json_path.write_text(json.dumps(config))
     log(f"MCP: Config written to {claude_json_path}")
 
+    if agent_provider() == "enmaas":
+        configure_opencode_config()
+
+
+def configure_opencode_config():
+    """Write the opencode config (EnMaaS provider + MCP servers) for the enmaas agent."""
+    home = Path(os.environ.get("HOME", "/opt/app-root/src"))
+    servers = {}
+    claude_cfg = home / ".claude.json"
+    if claude_cfg.exists():
+        for name, spec in (json.loads(claude_cfg.read_text()).get("mcpServers") or {}).items():
+            entry = {"type": "local", "command": [spec["command"]] + list(spec.get("args") or [])}
+            if spec.get("env"):
+                entry["environment"] = spec["env"]
+            servers[name] = entry
+
+    chain = enmaas_model_chain()
+    models = {
+        model: {"name": model.split("/")[-1][:48], "limit": {"context": 1048576, "output": 131072}}
+        for model in chain
+    }
+    opencode_config = {
+        "model": f"enmaas/{chain[0]}",
+        "default_agent": "tfa",
+        "providers": {
+            "enmaas": {
+                "name": "EnMaaS",
+                "env": ["ENMAAS_API_KEY", "TFA_ENMAAS_API_KEY"],
+                "package": "@opencode/ai/providers/openai-compatible",
+                "settings": {"baseURL": os.getenv("ENMAAS_BASE_URL", DEFAULT_ENMAAS_BASE_URL)},
+                "models": models,
+            }
+        },
+        "mcp": {"servers": servers},
+        "agents": {"tfa": {"description": "Agentic TFA deep analysis", "mode": "primary"}},
+    }
+    path = home / ".config" / "opencode" / "opencode.json"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(opencode_config, indent=1))
+    os.environ["OPENCODE_CONFIG"] = str(path)
+    log(f"Agent: opencode config written to {path} (models: {', '.join(chain)})")
+
 
 def validate_env():
     """Check required environment variables and return any missing ones."""
@@ -191,9 +269,9 @@ def validate_env():
 
     if not is_true("SKIP_DEEP_ANALYSIS") and not has_claude_auth():
         missing.append(
-            "  Claude auth — set ANTHROPIC_API_KEY or "
-            "(CLAUDE_CODE_USE_VERTEX=1 + ANTHROPIC_VERTEX_PROJECT_ID + CLOUD_ML_REGION), "
-            "or set SKIP_DEEP_ANALYSIS=true"
+            "  Agent auth — set ENMAAS_API_KEY (free hosted EnMaaS models), or the legacy "
+            "ANTHROPIC_API_KEY / (CLAUDE_CODE_USE_VERTEX + ANTHROPIC_VERTEX_PROJECT_ID + "
+            "CLOUD_ML_REGION), or set SKIP_DEEP_ANALYSIS=true"
         )
 
     product = os.getenv("PRODUCT", "").lower()
@@ -787,22 +865,48 @@ def run_deep_analysis(build_number: str, product: str, skip_slack: bool = False,
     if DEEP_ANALYSIS_OUTPUT.exists():
         DEEP_ANALYSIS_OUTPUT.unlink()
 
-    cmd = [
-        "claude",
-        "-p", prompt,
-        "--dangerously-skip-permissions",
-    ]
+    provider = agent_provider()
+    timeout_min = int(os.getenv("ATFA_AGENT_TIMEOUT_MIN", "45") or 45)
+    timeout_sec = max(5, timeout_min) * 60
 
-    use_vertex = os.getenv("CLAUDE_CODE_USE_VERTEX", "").lower() in ("1", "true")
-    if use_vertex:
-        os.environ["CLAUDE_CODE_USE_VERTEX"] = "1"
-    auth_mode = "Vertex AI" if use_vertex else "Anthropic API"
-    log(f"Running Claude Code agent for deep analysis (auth: {auth_mode})...")
-    result = subprocess.run(cmd, cwd=str(PROJECT_ROOT))
-
-    if result.returncode != 0:
-        log(f"Claude Code agent exited with code {result.returncode}")
-        return result.returncode
+    if provider == "enmaas":
+        chain = enmaas_model_chain()
+        log(f"Running opencode agent for deep analysis (auth: EnMaaS, models: {', '.join(chain)})...")
+        for model in chain:
+            DEEP_ANALYSIS_OUTPUT.unlink(missing_ok=True)
+            cmd = ["opencode", "run", "--model", f"enmaas/{model}", "--auto", prompt]
+            try:
+                result = subprocess.run(cmd, cwd=str(PROJECT_ROOT), timeout=timeout_sec)
+            except subprocess.TimeoutExpired:
+                log(f"Agent timed out after {timeout_min} min (model: {model})")
+                continue
+            if result.returncode == 0 and DEEP_ANALYSIS_OUTPUT.exists():
+                break
+            log(f"Agent model {model} failed (exit {result.returncode}); trying next")
+        else:
+            log("Agent workflow failed for every EnMaaS model — reports will not contain deep analysis")
+            return 1
+    else:
+        cmd = [
+            "claude",
+            "-p", prompt,
+            "--dangerously-skip-permissions",
+        ]
+        if provider == "vertex":
+            os.environ["CLAUDE_CODE_USE_VERTEX"] = "1"
+        legacy_model = os.getenv("ATFA_MODEL", "").strip()
+        if legacy_model:
+            cmd += ["--model", legacy_model]
+        auth_mode = "Vertex AI" if provider == "vertex" else "Anthropic API"
+        log(f"Running Claude Code agent for deep analysis (auth: {auth_mode})...")
+        try:
+            result = subprocess.run(cmd, cwd=str(PROJECT_ROOT), timeout=timeout_sec)
+        except subprocess.TimeoutExpired:
+            log(f"Agent timed out after {timeout_min} min")
+            return 124
+        if result.returncode != 0:
+            log(f"Claude Code agent exited with code {result.returncode}")
+            return result.returncode
 
     if not DEEP_ANALYSIS_OUTPUT.exists():
         log(f"Deep analysis: FAILED — agent did not write {DEEP_ANALYSIS_OUTPUT}")

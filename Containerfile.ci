@@ -64,8 +64,8 @@ RUN dnf module enable -y nodejs:20 && \
     dnf install -y --nodocs nodejs npm && \
     dnf clean all
 
-# Claude Code CLI + Kubernetes MCP server
-RUN npm install -g @anthropic-ai/claude-code kubernetes-mcp-server
+# Claude Code CLI (legacy/rollback), Kubernetes MCP server, and opencode (EnMaaS agent)
+RUN npm install -g @anthropic-ai/claude-code kubernetes-mcp-server opencode-ai
 
 # Slack MCP server (Python app — deps httpx and mcp are in requirements.txt)
 COPY --from=slack-mcp /app/slack_mcp_server.py /opt/slack-mcp/slack_mcp_server.py
@@ -93,6 +93,7 @@ COPY --from=builder /usr/lib/node_modules /usr/lib/node_modules
 COPY --from=builder /usr/local/lib/node_modules /usr/local/lib/node_modules
 COPY --from=builder /usr/local/bin/claude /usr/local/bin/claude
 COPY --from=builder /usr/local/bin/kubernetes-mcp-server /usr/local/bin/kubernetes-mcp-server
+COPY --from=builder /usr/local/bin/opencode /usr/local/bin/opencode
 
 # Install git, jq, skopeo (needed at runtime for odh-dashboard clone, test reruns, and tracer)
 RUN dnf install -y --nodocs --allowerasing git jq curl skopeo && dnf clean all
