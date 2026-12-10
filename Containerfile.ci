@@ -64,8 +64,22 @@ RUN dnf module enable -y nodejs:20 && \
     dnf install -y --nodocs nodejs npm && \
     dnf clean all
 
-# Kubernetes MCP server + opencode (EnMaaS agent)
-RUN npm install -g kubernetes-mcp-server opencode-ai
+# Kubernetes MCP server
+RUN npm install -g kubernetes-mcp-server
+
+# opencode (EnMaaS agent) — official release binary.
+# The npm postinstall of opencode-ai mis-detects libc on glibc UBI9 (tries musl).
+ARG OPENCODE_VERSION=1.19.6
+RUN case "${TARGETARCH:-amd64}" in \
+        amd64) OC_ARCH=x64 ;; \
+        arm64) OC_ARCH=arm64 ;; \
+        *) echo "unsupported arch ${TARGETARCH}"; exit 1 ;; \
+    esac && \
+    curl -fsSL "https://github.com/anomalyco/opencode/releases/download/v${OPENCODE_VERSION}/opencode-linux-${OC_ARCH}-baseline.tar.gz" \
+        -o /tmp/opencode.tgz && \
+    tar xzf /tmp/opencode.tgz -C /usr/local/bin opencode && \
+    chmod +x /usr/local/bin/opencode && \
+    rm -f /tmp/opencode.tgz
 
 # Slack MCP server (Python app — deps httpx and mcp are in requirements.txt)
 COPY --from=slack-mcp /app/slack_mcp_server.py /opt/slack-mcp/slack_mcp_server.py
