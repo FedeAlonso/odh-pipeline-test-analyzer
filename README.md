@@ -764,7 +764,7 @@ podman run --rm \
     pipeline-test-analyzer
 ```
 
-**Full workflow with Vertex AI auth (Red Hat internal):**
+**Full workflow with EnMaaS (free hosted models):**
 
 ```bash
 podman run --rm \
@@ -772,22 +772,8 @@ podman run --rm \
     --env-file .env \
     -e BUILD_NUMBER=1571 \
     -e PRODUCT=rhoai \
-    -e CLAUDE_CODE_USE_VERTEX=1 \
-    -e ANTHROPIC_VERTEX_PROJECT_ID=$ANTHROPIC_VERTEX_PROJECT_ID \
-    -e CLOUD_ML_REGION=$CLOUD_ML_REGION \
-    -v ~/.config/gcloud:/opt/app-root/src/.config/gcloud:ro \
-    -v ./reports:/app/reports:Z \
-    pipeline-test-analyzer
-```
-
-**Full workflow with Anthropic API key:**
-
-```bash
-podman run --rm \
-    --env-file .env \
-    -e BUILD_NUMBER=1571 \
-    -e PRODUCT=rhoai \
-    -e ANTHROPIC_API_KEY=sk-ant-... \
+    -e ENMAAS_API_KEY=$ENMAAS_API_KEY \
+    -e ATFA_MODEL=rits/deepseek-ai/DeepSeek-V4.1-Flash-1017 \
     -v ./reports:/app/reports:Z \
     pipeline-test-analyzer
 ```
@@ -834,26 +820,24 @@ Without the volume mount, reports are lost when the container exits.
 |----------|----------|-------------|
 | `BUILD_NUMBER` | Yes | Jenkins build number or `latest` |
 | `PRODUCT` | Yes | `rhoai` or `odh` |
-| `SKIP_DEEP_ANALYSIS` | No | Set to `true` to skip Claude Code agent step |
+| `SKIP_DEEP_ANALYSIS` | No | Set to `true` to skip the deep-analysis agent step |
 | `SKIP_JIRA` | No | Set to `true` to skip Jira lock ticket and publishing |
 | `SKIP_SLACK` | No | Defaults to skipped in CI (see note below). Set to `false` to enable |
 | `SKIP_RERUN` | No | Set to `true` to skip test reruns |
 
-**Claude API auth** (required unless `SKIP_DEEP_ANALYSIS=true`) — use one of:
+**Deep-analysis agent auth** (required unless `SKIP_DEEP_ANALYSIS=true`) — EnMaaS only:
 
-| Variable | Auth method | Description |
-|----------|-------------|-------------|
-| `ANTHROPIC_API_KEY` | Direct API | Anthropic API key (`sk-ant-...`) |
-| `CLAUDE_CODE_USE_VERTEX` | Vertex AI | Set to `1` |
-| `ANTHROPIC_VERTEX_PROJECT_ID` | Vertex AI | GCP project ID |
-| `CLOUD_ML_REGION` | Vertex AI | GCP region (e.g. `us-east5`) |
-| `GOOGLE_APPLICATION_CREDENTIALS` | Vertex AI | Path to service account JSON key (for Jenkins/CI) |
+| Variable | Required | Description |
+|----------|----------|-------------|
+| `ENMAAS_API_KEY` | Yes | EnMaaS key from Atlas (VPN); free hosted models only |
+| `ENMAAS_BASE_URL` | No | Gateway URL (default `https://api.enmaas.devshift.net/v1`) |
+| `ATFA_MODEL` | No | Primary free model (default `rits/deepseek-ai/DeepSeek-V4.1-Flash-1017`) |
+| `ATFA_MODEL_FALLBACKS` | No | Comma-separated free fallback models |
+| `ATFA_AGENT_TIMEOUT_MIN` | No | Per-model agent timeout in minutes (default `45`) |
 
-For Vertex AI, mount GCP credentials into the container:
-- **Local development**: `-v ~/.config/gcloud:/opt/app-root/src/.config/gcloud:ro`
-- **Jenkins/CI**: mount a service account key and set `GOOGLE_APPLICATION_CREDENTIALS`
+The agent runs `opencode` against EnMaaS. Only `rits/...` hosted models are accepted; budgeted commercial models are rejected.
 
-**Slack** — disabled by default in CI. The Slack MCP server uses browser session tokens (`xoxc`/`xoxd`) that expire frequently and cannot be refreshed programmatically, making them unsuitable for automated pipelines. Slack posting is handled by the interactive Claude Code agent when running locally. To force-enable in CI, set `SKIP_SLACK=false` and provide the tokens:
+**Slack** — disabled by default in CI. The Slack MCP server uses browser session tokens (`xoxc`/`xoxd`) that expire frequently and cannot be refreshed programmatically, making them unsuitable for automated pipelines. Slack posting is handled by the interactive opencode agent when running locally. To force-enable in CI, set `SKIP_SLACK=false` and provide the tokens:
 
 | Variable | Description |
 |----------|-------------|
