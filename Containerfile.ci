@@ -1,5 +1,5 @@
 # CI Analysis Container
-# Runs the full nightly analysis pipeline + Claude Code agent for deep analysis.
+# Runs the full nightly analysis pipeline + opencode (EnMaaS) agent for deep analysis.
 #
 # Build: podman build -f Containerfile.ci -t pipeline-test-analyzer .
 # Run:   podman run --env-file .env -e BUILD_NUMBER=1571 -e PRODUCT=rhoai pipeline-test-analyzer
@@ -59,7 +59,7 @@ RUN ARCH=$(uname -m) && \
 COPY tools/tracer.sh /usr/local/share/tracer/tracer.sh
 RUN chmod +x /usr/local/share/tracer/tracer.sh
 
-# Node.js 20 LTS (for Claude Code CLI)
+# Node.js 20 LTS (for the K8s MCP server and npx-based tooling)
 RUN dnf module enable -y nodejs:20 && \
     dnf install -y --nodocs nodejs npm && \
     dnf clean all
@@ -99,7 +99,7 @@ COPY --from=builder /usr/local/bin/oc /usr/local/bin/oc
 COPY --from=builder /usr/local/bin/kubectl /usr/local/bin/kubectl
 COPY --from=builder /usr/local/bin/gh /usr/local/bin/gh
 
-# Copy Node.js + Claude Code + K8s MCP server from builder
+# Copy Node.js + K8s MCP server + opencode from builder
 COPY --from=builder /usr/bin/node /usr/bin/node
 COPY --from=builder /usr/bin/npm /usr/bin/npm
 COPY --from=builder /usr/bin/npx /usr/bin/npx
@@ -127,9 +127,6 @@ WORKDIR /app
 COPY analyzer/ ./analyzer/
 COPY scripts/ ./scripts/
 COPY mcp/ ./mcp/
-COPY CLAUDE.md ./
-COPY .claude/settings.json ./.claude/settings.json
-COPY .claude/settings.ci.json ./.claude/settings.local.json
 
 # Skopeo auth storage (writable by non-root user for tracer's skopeo login)
 RUN mkdir -p /run/containers && chmod 775 /run/containers
@@ -140,19 +137,16 @@ RUN mkdir -p reports/current/RHOAI reports/current/ODH reports/historical
 # Workspace for cloned repos
 RUN mkdir -p /workspace
 
-# Pre-trust the /app workspace and ensure writable home
-# MCP servers (Slack, K8s) are configured dynamically by ci_entrypoint.py at runtime
-RUN HOME_DIR=/opt/app-root/src && \
-    mkdir -p "$HOME_DIR/.claude" && \
-    echo '{"projects":{"/app":{"hasTrustDialogAccepted":true}}}' > "$HOME_DIR/.claude.json" && \
-    chown -R 1001:0 /app /workspace "$HOME_DIR/.claude" "$HOME_DIR/.claude.json" && \
-    chmod -R g=u /app /workspace "$HOME_DIR/.claude" "$HOME_DIR/.claude.json"
+# Ensure /app and the workspace are writable for the non-root user.
+# MCP servers (Slack, K8s) are configured dynamically by ci_entrypoint.py at runtime.
+RUN chown -R 1001:0 /app /workspace && \
+    chmod -R g=u /app /workspace
 
 ENV PYTHONUNBUFFERED=1
 ENV REPORT_OUTPUT_DIR=/app/reports
 ENV TRACER_PATH=/usr/local/bin/tracer.sh
 
-# Run as non-root (required by Claude Code --dangerously-skip-permissions)
+# Run as non-root
 USER 1001
 
 ENTRYPOINT ["python", "scripts/ci_entrypoint.py"]

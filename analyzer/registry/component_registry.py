@@ -1,7 +1,7 @@
 """
 Component Registry - Discovers and manages component plugins
 
-Scans .claude/components/ directory to find available test analysis components
+Scans .agents/components/ directory to find available test analysis components
 and provides API for loading and querying them.
 """
 import json
@@ -29,9 +29,9 @@ class ComponentRegistry:
         Initialize component registry
 
         Args:
-            base_path: Base path for components (default: .claude/components)
+            base_path: Base path for components (default: .agents/components)
         """
-        self.base_path = base_path or Path('.claude/components')
+        self.base_path = base_path or Path('.agents/components')
         self.components: Dict[str, Dict[str, Any]] = {}
         self.validator = ComponentValidator()
         self.plugin_loader = PluginLoader()

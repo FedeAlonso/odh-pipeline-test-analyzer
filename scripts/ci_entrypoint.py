@@ -6,7 +6,7 @@ Orchestrates the full analysis workflow inside a container:
   1. Validates required environment variables
   2. Clones odh-dashboard if FRONTEND_REPO_PATH is not set
   3. Runs comprehensive_analysis.py (automated analysis)
-  4. Optionally runs Claude Code agent for deep analysis + Slack/Jira posting
+  4. Optionally runs the opencode (EnMaaS) agent for deep analysis + Slack/Jira posting
 
 Usage:
   python scripts/ci_entrypoint.py
@@ -169,11 +169,11 @@ def _validate_and_configure_slack_mcp(config: dict) -> bool:
 
 
 def configure_mcp_servers():
-    """Write MCP server config to ~/.claude.json with actual token values from env."""
+    """Write MCP server config to ~/.mcp.json with actual token values from env."""
     home = Path(os.environ.get("HOME", "/opt/app-root/src"))
-    claude_json_path = home / ".claude.json"
+    mcp_json_path = home / ".mcp.json"
 
-    config = {"projects": {"/app": {"hasTrustDialogAccepted": True}}, "mcpServers": {}}
+    config = {"mcpServers": {}}
 
     # Slack MCP — configured when SLACK_XOXC_TOKEN and SLACK_XOXD_TOKEN are set.
     # Session tokens (xoxc/xoxd) expire every 2-4 weeks; refresh in Vault when needed.
@@ -191,8 +191,8 @@ def configure_mcp_servers():
     else:
         log(f"MCP: Kubernetes server skipped (no kubeconfig at {kubeconfig})")
 
-    claude_json_path.write_text(json.dumps(config))
-    log(f"MCP: Config written to {claude_json_path}")
+    mcp_json_path.write_text(json.dumps(config))
+    log(f"MCP: Config written to {mcp_json_path}")
 
     if agent_provider() == "enmaas":
         configure_opencode_config()
@@ -202,9 +202,9 @@ def configure_opencode_config():
     """Write the opencode config (EnMaaS provider + MCP servers) for the enmaas agent."""
     home = Path(os.environ.get("HOME", "/opt/app-root/src"))
     servers = {}
-    claude_cfg = home / ".claude.json"
-    if claude_cfg.exists():
-        for name, spec in (json.loads(claude_cfg.read_text()).get("mcpServers") or {}).items():
+    mcp_cfg = home / ".mcp.json"
+    if mcp_cfg.exists():
+        for name, spec in (json.loads(mcp_cfg.read_text()).get("mcpServers") or {}).items():
             entry = {"type": "local", "command": [spec["command"]] + list(spec.get("args") or [])}
             if spec.get("env"):
                 entry["environment"] = spec["env"]
@@ -851,7 +851,7 @@ The context log at {slack_context_log} is mandatory — it proves you gathered c
 
 
 def run_deep_analysis(build_number: str, product: str, skip_slack: bool = False, dsc_status: dict | None = None) -> int:
-    """Run Claude Code agent for the full workflow. Returns 0 on success."""
+    """Run the opencode (EnMaaS) agent for the full workflow. Returns 0 on success."""
     prompt = build_deep_analysis_prompt(build_number, product, skip_slack=skip_slack, dsc_status=dsc_status)
 
     if DEEP_ANALYSIS_OUTPUT.exists():
@@ -1020,15 +1020,15 @@ def main():
         log("Skipping deep analysis — Phase 1 failed (missing artifacts or fatal error)")
         skip_deep = True
 
-    # Configure MCP servers for Claude Code (Slack, K8s)
+    # Configure MCP servers for the agent (Slack, K8s)
     if not skip_deep:
         configure_mcp_servers()
 
-    # Phase 2: Claude Code agent — full workflow (deep analysis, Jira, Slack)
+    # Phase 2: opencode agent — full workflow (deep analysis, Jira, Slack)
     deep_rc = 0
     if not skip_deep:
         log("")
-        log("Phase 2: Agent workflow (Claude Code)")
+        log("Phase 2: Agent workflow (opencode)")
         log("-" * 40)
         deep_rc = run_deep_analysis(build_number, product, skip_slack=skip_slack, dsc_status=dsc_status)
 

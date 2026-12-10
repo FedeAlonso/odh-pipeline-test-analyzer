@@ -147,7 +147,7 @@ async def analyze_component_build(component_name: str, framework: str,
             print(f"\nAvailable frameworks with default parsers:")
             print(f"  - pytest")
             print(f"\nComponent needs to provide custom parser at:")
-            print(f"  .claude/components/{component_name}/{framework}/parser.py")
+            print(f"  .agents/components/{component_name}/{framework}/parser.py")
             return None
     else:
         print(f"✅ Using component-specific parser")

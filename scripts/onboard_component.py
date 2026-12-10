@@ -22,7 +22,7 @@ class ComponentOnboarder:
     """Interactive tool for onboarding new components"""
 
     def __init__(self):
-        self.base_path = Path('.claude/components')
+        self.base_path = Path('.agents/components')
         self.validator = ComponentValidator()
         self.registry = ComponentRegistry()
 
@@ -305,14 +305,14 @@ class ComponentOnboarder:
         print("\n📝 Next Steps:")
         print("   1. Review the generated files in:", component_dir)
         print("   2. Customize parser.py if needed (currently a template)")
-        print("   3. Add Claude skills in skills/ directory")
+        print("   3. Add agent skills in skills/ directory")
         print("   4. Test analysis:")
         print(f"      python scripts/analyze_component.py {config['name']} {config['framework']} --build <BUILD_NUM>")
         print("   5. View your component:")
         print(f"      python scripts/component_cli.py show {config['name']} {config['framework']}")
 
         print("\n📚 Documentation:")
-        print("   - Component Guide: .claude/components/COMPONENT_GUIDE.md")
+        print("   - Component Guide: .agents/components/COMPONENT_GUIDE.md")
         print("   - Platform README: PLATFORM_README.md")
         print("   - Your README:", component_dir / "README.md")
 

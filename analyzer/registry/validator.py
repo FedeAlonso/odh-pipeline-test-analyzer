@@ -19,9 +19,9 @@ class ComponentValidator:
         Initialize validator
 
         Args:
-            schema_path: Path to component.schema.json (default: .claude/schemas/component.schema.json)
+            schema_path: Path to component.schema.json (default: .agents/schemas/component.schema.json)
         """
-        self.schema_path = schema_path or Path('.claude/schemas/component.schema.json')
+        self.schema_path = schema_path or Path('.agents/schemas/component.schema.json')
         self.schema = None
 
         if self.schema_path.exists():

@@ -22,7 +22,7 @@ def list_components(output_format: str = 'table'):
     components = registry.list_components()
 
     if not components:
-        print("No components found. Have you created any component.json files in .claude/components/?")
+        print("No components found. Have you created any component.json files in .agents/components/?")
         return
 
     if output_format == 'json':
