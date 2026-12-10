@@ -18,7 +18,7 @@ Environment variables:
   JENKINS_USER                Jenkins username (required)
   JENKINS_TOKEN               Jenkins API token (required)
   FRONTEND_REPO_PATH          Path to odh-dashboard clone (optional, auto-cloned if missing)
-  SKIP_DEEP_ANALYSIS          Set to "true" to skip Claude Code agent step (runs by default)
+  SKIP_DEEP_ANALYSIS          Set to "true" to skip the deep-analysis agent step (runs by default)
   SKIP_RERUN                  Set to "true" to skip test reruns
   SKIP_SLACK                  Set to "true" to skip Slack posting
   SKIP_JIRA                   Set to "true" to skip Jira operations
@@ -26,18 +26,13 @@ Environment variables:
   CLUSTER_PASSWORD            Cluster admin password (optional, from odhcluster test-variables.yml)
   CLUSTER_API_URL             Override cluster API URL (optional — auto-extracted from build console)
 
-Claude API auth (one of the following, unless SKIP_DEEP_ANALYSIS=true):
-  Option A — Direct Anthropic API:
-    ANTHROPIC_API_KEY          Anthropic API key
-
-  Option B — Google Vertex AI:
-    CLAUDE_CODE_USE_VERTEX     Set to "1"
-    ANTHROPIC_VERTEX_PROJECT_ID  GCP project ID
-    CLOUD_ML_REGION            GCP region (e.g. us-east5)
-    + Google Cloud credentials via one of:
-      - GOOGLE_APPLICATION_CREDENTIALS pointing to a service account JSON key
-      - Mounted gcloud config (~/.config/gcloud)
-      - GKE Workload Identity (automatic)
+Deep-analysis agent auth (unless SKIP_DEEP_ANALYSIS=true):
+  EnMaaS (opencode + free hosted models):
+    ENMAAS_API_KEY             EnMaaS key (Atlas-issued; VPN)
+    ENMAAS_BASE_URL            Gateway URL (default https://api.enmaas.devshift.net/v1)
+    ATFA_MODEL                 Primary model (default rits/deepseek-ai/DeepSeek-V4.1-Flash-1017)
+    ATFA_MODEL_FALLBACKS       Comma-separated free fallback models
+    ATFA_AGENT_TIMEOUT_MIN     Per-model agent timeout in minutes (default 45)
 """
 import json
 import os
@@ -76,22 +71,12 @@ def enmaas_api_key() -> str:
 
 
 def agent_provider() -> str:
-    """Deep-analysis agent provider: enmaas (default), vertex, or anthropic."""
-    forced = os.getenv("ATFA_AGENT_PROVIDER", "").strip().lower()
-    if forced:
-        return forced
-    if enmaas_api_key():
-        return "enmaas"
-    if os.getenv("CLAUDE_CODE_USE_VERTEX", "").lower() in ("1", "true") and \
-            os.getenv("ANTHROPIC_VERTEX_PROJECT_ID") and os.getenv("CLOUD_ML_REGION"):
-        return "vertex"
-    if os.getenv("ANTHROPIC_API_KEY"):
-        return "anthropic"
-    return ""
+    """Deep-analysis agent provider. EnMaaS is the only supported backend."""
+    return "enmaas" if enmaas_api_key() else ""
 
 
-def has_claude_auth() -> bool:
-    """Check if a deep-analysis agent provider is configured."""
+def has_agent_auth() -> bool:
+    """Check if the EnMaaS deep-analysis agent is configured."""
     return agent_provider() != ""
 
 
@@ -267,11 +252,10 @@ def validate_env():
         if not os.getenv(var):
             missing.append(f"  {var} — {desc}")
 
-    if not is_true("SKIP_DEEP_ANALYSIS") and not has_claude_auth():
+    if not is_true("SKIP_DEEP_ANALYSIS") and not has_agent_auth():
         missing.append(
-            "  Agent auth — set ENMAAS_API_KEY (free hosted EnMaaS models), or the legacy "
-            "ANTHROPIC_API_KEY / (CLAUDE_CODE_USE_VERTEX + ANTHROPIC_VERTEX_PROJECT_ID + "
-            "CLOUD_ML_REGION), or set SKIP_DEEP_ANALYSIS=true"
+            "  EnMaaS auth — set ENMAAS_API_KEY (free hosted models via opencode), "
+            "or set SKIP_DEEP_ANALYSIS=true"
         )
 
     product = os.getenv("PRODUCT", "").lower()
@@ -865,48 +849,28 @@ def run_deep_analysis(build_number: str, product: str, skip_slack: bool = False,
     if DEEP_ANALYSIS_OUTPUT.exists():
         DEEP_ANALYSIS_OUTPUT.unlink()
 
-    provider = agent_provider()
+    if not has_agent_auth():
+        log("Deep analysis: FAILED — ENMAAS_API_KEY is not set")
+        return 1
+
     timeout_min = int(os.getenv("ATFA_AGENT_TIMEOUT_MIN", "45") or 45)
     timeout_sec = max(5, timeout_min) * 60
-
-    if provider == "enmaas":
-        chain = enmaas_model_chain()
-        log(f"Running opencode agent for deep analysis (auth: EnMaaS, models: {', '.join(chain)})...")
-        for model in chain:
-            DEEP_ANALYSIS_OUTPUT.unlink(missing_ok=True)
-            cmd = ["opencode", "run", "--model", f"enmaas/{model}", "--auto", prompt]
-            try:
-                result = subprocess.run(cmd, cwd=str(PROJECT_ROOT), timeout=timeout_sec)
-            except subprocess.TimeoutExpired:
-                log(f"Agent timed out after {timeout_min} min (model: {model})")
-                continue
-            if result.returncode == 0 and DEEP_ANALYSIS_OUTPUT.exists():
-                break
-            log(f"Agent model {model} failed (exit {result.returncode}); trying next")
-        else:
-            log("Agent workflow failed for every EnMaaS model — reports will not contain deep analysis")
-            return 1
-    else:
-        cmd = [
-            "claude",
-            "-p", prompt,
-            "--dangerously-skip-permissions",
-        ]
-        if provider == "vertex":
-            os.environ["CLAUDE_CODE_USE_VERTEX"] = "1"
-        legacy_model = os.getenv("ATFA_MODEL", "").strip()
-        if legacy_model:
-            cmd += ["--model", legacy_model]
-        auth_mode = "Vertex AI" if provider == "vertex" else "Anthropic API"
-        log(f"Running Claude Code agent for deep analysis (auth: {auth_mode})...")
+    chain = enmaas_model_chain()
+    log(f"Running opencode agent for deep analysis (auth: EnMaaS, models: {', '.join(chain)})...")
+    for model in chain:
+        DEEP_ANALYSIS_OUTPUT.unlink(missing_ok=True)
+        cmd = ["opencode", "run", "--model", f"enmaas/{model}", "--auto", prompt]
         try:
             result = subprocess.run(cmd, cwd=str(PROJECT_ROOT), timeout=timeout_sec)
         except subprocess.TimeoutExpired:
-            log(f"Agent timed out after {timeout_min} min")
-            return 124
-        if result.returncode != 0:
-            log(f"Claude Code agent exited with code {result.returncode}")
-            return result.returncode
+            log(f"Agent timed out after {timeout_min} min (model: {model})")
+            continue
+        if result.returncode == 0 and DEEP_ANALYSIS_OUTPUT.exists():
+            break
+        log(f"Agent model {model} failed (exit {result.returncode}); trying next")
+    else:
+        log("Agent workflow failed for every EnMaaS model — reports will not contain deep analysis")
+        return 1
 
     if not DEEP_ANALYSIS_OUTPUT.exists():
         log(f"Deep analysis: FAILED — agent did not write {DEEP_ANALYSIS_OUTPUT}")
