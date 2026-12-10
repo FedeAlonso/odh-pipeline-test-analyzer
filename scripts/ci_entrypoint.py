@@ -215,15 +215,23 @@ def configure_opencode_config():
         model: {"name": model.split("/")[-1][:48], "limit": {"context": 1048576, "output": 131072}}
         for model in chain
     }
+    # opencode 1.19.x (V1 config) only understands the `provider` (singular) schema:
+    # `providers` is silently dropped (logged as "unsupported ... cannot be represented in V1"),
+    # which leaves the model unresolvable ("ProviderModelNotFoundError" → misleading
+    # "Unexpected server error"). Custom providers use an AI SDK package via `npm` and
+    # `options` (baseURL + apiKey), not `package`/`settings`/`env`.
+    key_var = "ENMAAS_API_KEY" if os.getenv("ENMAAS_API_KEY") else "TFA_ENMAAS_API_KEY"
     opencode_config = {
         "model": f"enmaas/{chain[0]}",
         "default_agent": "tfa",
-        "providers": {
+        "provider": {
             "enmaas": {
                 "name": "EnMaaS",
-                "env": ["ENMAAS_API_KEY", "TFA_ENMAAS_API_KEY"],
-                "package": "@opencode/ai/providers/openai-compatible",
-                "settings": {"baseURL": os.getenv("ENMAAS_BASE_URL", DEFAULT_ENMAAS_BASE_URL)},
+                "npm": "@ai-sdk/openai-compatible",
+                "options": {
+                    "baseURL": os.getenv("ENMAAS_BASE_URL", DEFAULT_ENMAAS_BASE_URL),
+                    "apiKey": f"{{env:{key_var}}}",
+                },
                 "models": models,
             }
         },
