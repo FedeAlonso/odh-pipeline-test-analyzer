@@ -17,6 +17,17 @@ class ReportGenerator:
     def __init__(self):
         self.console = Console()
 
+    @staticmethod
+    def _real_failure_count(analysis: Dict[str, Any]) -> int:
+        """Count real failures only; exclude tests that passed on retry."""
+        failure_analyses = analysis.get('failure_analyses') or []
+        if failure_analyses:
+            return sum(
+                1 for fa in failure_analyses
+                if not getattr(fa.failure, '_is_retry_pass', False)
+            )
+        return analysis.get('total_failures', 0)
+
     def generate_daily_report(
         self,
         rhoai_analysis: Dict[str, Any],
@@ -83,8 +94,8 @@ class ReportGenerator:
         """Generate TL;DR section with key highlights"""
         lines = []
 
-        rhoai_failures = rhoai_analysis.get('total_failures', 0)
-        odh_failures = odh_analysis.get('total_failures', 0)
+        rhoai_failures = self._real_failure_count(rhoai_analysis)
+        odh_failures = self._real_failure_count(odh_analysis)
         total_failures = rhoai_failures + odh_failures
 
         # Overall status emoji
@@ -102,19 +113,28 @@ class ReportGenerator:
         lines.append("")
 
         # Key points
+        rhoai_real_failures = [
+            fa for fa in (rhoai_analysis.get('failure_analyses') or [])
+            if not getattr(fa.failure, '_is_retry_pass', False)
+        ]
+        odh_real_failures = [
+            fa for fa in (odh_analysis.get('failure_analyses') or [])
+            if not getattr(fa.failure, '_is_retry_pass', False)
+        ]
+
         if rhoai_failures > 0:
             lines.append(f"- **RHOAI**: {rhoai_failures} failure(s)")
             # Get top failure category
-            if rhoai_analysis.get('failure_analyses'):
-                top_failure = rhoai_analysis['failure_analyses'][0]
+            if rhoai_real_failures:
+                top_failure = rhoai_real_failures[0]
                 lines.append(f"  - Test: {top_failure.failure.test_name}")
                 lines.append(f"  - Category: {top_failure.category}")
 
         if odh_failures > 0:
             lines.append(f"- **ODH**: {odh_failures} failure(s)")
             # Get top failure category
-            if odh_analysis.get('failure_analyses'):
-                top_failure = odh_analysis['failure_analyses'][0]
+            if odh_real_failures:
+                top_failure = odh_real_failures[0]
                 lines.append(f"  - Test: {top_failure.failure.test_name}")
                 lines.append(f"  - Category: {top_failure.category}")
                 # Check for Jira queries
@@ -138,8 +158,8 @@ class ReportGenerator:
         rhoai_health = rhoai_analysis.get('overall_health', 'unknown')
         odh_health = odh_analysis.get('overall_health', 'unknown')
 
-        rhoai_failures = rhoai_analysis.get('total_failures', 0)
-        odh_failures = odh_analysis.get('total_failures', 0)
+        rhoai_failures = self._real_failure_count(rhoai_analysis)
+        odh_failures = self._real_failure_count(odh_analysis)
 
         # Overall status
         if rhoai_health == 'healthy' and odh_health == 'healthy':
@@ -170,7 +190,7 @@ class ReportGenerator:
         job_name = analysis.get('job_name', 'Unknown')
         build_number = analysis.get('build_number', 'N/A')
         build_url = analysis.get('build_url', '')
-        total_failures = analysis.get('total_failures', 0)
+        total_failures = self._real_failure_count(analysis)
 
         lines.append(f"**Build:** [{job_name} #{build_number}]({build_url})")
         lines.append("")
@@ -196,7 +216,10 @@ class ReportGenerator:
         lines.append("### Detailed Failure Analysis")
         lines.append("")
 
-        failure_analyses: List[FailureAnalysis] = analysis.get('failure_analyses', [])
+        failure_analyses: List[FailureAnalysis] = [
+            fa for fa in (analysis.get('failure_analyses') or [])
+            if not getattr(fa.failure, '_is_retry_pass', False)
+        ]
 
         for i, fa in enumerate(failure_analyses[:20], 1):  # Limit to top 20
             lines.append(f"#### {i}. {fa.failure.test_name}")
@@ -307,7 +330,9 @@ class ReportGenerator:
         all_recommendations = set()
 
         for analysis in [rhoai_analysis, odh_analysis]:
-            for fa in analysis.get('failure_analyses', []):
+            for fa in (analysis.get('failure_analyses') or []):
+                if getattr(fa.failure, '_is_retry_pass', False):
+                    continue
                 if fa.recommended_actions:
                     all_recommendations.update(fa.recommended_actions[:3])
 
@@ -377,8 +402,8 @@ class ReportGenerator:
         table.add_column("Failures", justify="right", style="red")
         table.add_column("Health", style="yellow")
 
-        rhoai_failures = rhoai_analysis.get('total_failures', 0)
-        odh_failures = odh_analysis.get('total_failures', 0)
+        rhoai_failures = self._real_failure_count(rhoai_analysis)
+        odh_failures = self._real_failure_count(odh_analysis)
         rhoai_health = rhoai_analysis.get('overall_health', 'unknown')
         odh_health = odh_analysis.get('overall_health', 'unknown')
 
@@ -397,7 +422,7 @@ class ReportGenerator:
             self.console.print("")
 
             for cluster_name, analysis in [("RHOAI", rhoai_analysis), ("ODH", odh_analysis)]:
-                if analysis.get('total_failures', 0) > 0:
+                if self._real_failure_count(analysis) > 0:
                     self.console.print(f"[cyan]{cluster_name}:[/cyan]")
                     categories = analysis.get('categories', {})
                     for category, count in sorted(categories.items(), key=lambda x: x[1], reverse=True):

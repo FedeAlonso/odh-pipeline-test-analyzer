@@ -3111,6 +3111,7 @@ async def main():
 
     # --- Classify artifacts by stage ---
     junit_artifacts_by_stage = {}  # {stage_name: [xml_paths]}
+    junit_failures_by_stage = {}   # {stage_name: [failure_data]} (includes JUnit-only hook failures)
     screenshots_by_stage = {}     # {stage_name: {cy_file: [screenshot_paths]}}
     videos_by_stage = {}          # {stage_name: {cy_file: video_path}}
     merged_artifact = None
@@ -3158,6 +3159,9 @@ async def main():
                         xc = await jenkins_cli.get_artifact_content(job_path, build_num, xml_path)
                         single = parser.parse_junit_xml(xc)
                         stage_tests.extend(single.get('all_tests', []))
+                        for jf in single.get('failures', []):
+                            jf['_stage'] = sn
+                            junit_failures_by_stage.setdefault(sn, []).append(jf)
                     except Exception:
                         pass
                 if stage_tests:
@@ -3178,6 +3182,9 @@ async def main():
                     stage_result['skipped_tests'] += single.get('skipped_tests', 0)
                     stage_result['failures'].extend(single.get('failures', []))
                     stage_tests.extend(single.get('all_tests', []))
+                    for jf in single.get('failures', []):
+                        jf['_stage'] = stage_name
+                        junit_failures_by_stage.setdefault(stage_name, []).append(jf)
                 except Exception as e:
                     print(f"   ⚠ Error parsing {os.path.basename(xml_path)}: {e}")
             results_by_stage[stage_name] = stage_result
@@ -3294,6 +3301,52 @@ async def main():
 
             git_info = check_git_diff_for_test(full_cy_path, commit_hash, frontend_repo)
             git_analysis[full_cy_path] = git_info
+
+    # Screenshots are not produced for hook failures (e.g. an `after all` hook), so a
+    # JUnit failure can be the ONLY evidence that a spec failed. Merge those JUnit-only
+    # failures back in as real failures instead of silently dropping them.
+    existing_failure_specs = {
+        (getattr(f, '_stage', ''), os.path.basename(f.test_file).replace('.cy.ts', ''))
+        for f in failures
+    }
+    for stage_name, jfails in junit_failures_by_stage.items():
+        for jf in jfails:
+            spec_path = jf.get('file_path') or jf.get('file') or ''
+            spec_base = os.path.basename(spec_path).replace('.cy.ts', '')
+            if not spec_base:
+                continue
+            if (stage_name, spec_base) in existing_failure_specs:
+                # A hook failure that also produced a screenshot must stay a real failure;
+                # the screenshot-only heuristic would otherwise mark it "passed on retry".
+                jf_test = (jf.get('test') or '').lower()
+                if 'after all' in jf_test or 'after each' in jf_test:
+                    for existing in failures:
+                        if (getattr(existing, '_stage', '') == stage_name
+                                and os.path.basename(existing.test_file).replace('.cy.ts', '') == spec_base
+                                and getattr(existing, '_is_retry_pass', False)):
+                            existing._is_retry_pass = False
+                            existing._has_retry_failure = False
+                continue
+            test_file = spec_path if spec_path.endswith('.cy.ts') else f"cypress/tests/e2e/{spec_base}.cy.ts"
+            error_msg = jf.get('error', '')
+            failure = artifact_parser.TestFailure(
+                test_name=spec_base,
+                test_file=test_file,
+                error_message=error_msg or 'No error details (JUnit-only failure)',
+                stack_trace=jf.get('stack', ''),
+                suite=jf.get('suite', ''),
+            )
+            failure._category = parser.categorize_failure(jf)
+            failure._stage = stage_name
+            # A hook failure is a real failure; Cypress does not retry afterAll/afterEach hooks.
+            failure._has_retry_failure = False
+            failure._is_retry_pass = False
+            failure._is_test_timeout = bool(re.search(r'exceeded \d+s?\b', error_msg, re.IGNORECASE))
+            failure._screenshot_data = []
+            failure._video_local = None
+            failures.append(failure)
+            existing_failure_specs.add((stage_name, spec_base))
+            git_analysis[test_file] = check_git_diff_for_test(test_file, commit_hash, frontend_repo)
 
     # --- Display per-stage breakdown with nested failure details ---
     all_display_stages = sorted(set(list(results_by_stage.keys()) + test_stages_ran))
@@ -3600,7 +3653,16 @@ async def main():
     lines.append("## 📊 Quick Status Overview")
     lines.append("")
     total_tests = parsed_results.get('total_tests', 0)
-    num_failures = len(analysis_with_reruns['failure_analyses'])
+    all_failure_analyses = analysis_with_reruns['failure_analyses']
+    real_failure_analyses = [
+        fa for fa in all_failure_analyses
+        if not getattr(fa.failure, '_is_retry_pass', False)
+    ]
+    retry_pass_analyses = [
+        fa for fa in all_failure_analyses
+        if getattr(fa.failure, '_is_retry_pass', False)
+    ]
+    num_failures = len(real_failure_analyses)
 
     # Distinguish "tests not executed" from "tests passed"
     has_pipeline_failure = pipeline_failure['is_deployment_failure']
@@ -3617,6 +3679,8 @@ async def main():
         lines.append(f"- **Total Tests:** {total_tests}")
         lines.append(f"- **Passed:** {parsed_results.get('passed_tests', 0)}")
         lines.append(f"- **Failed:** 0")
+        if retry_pass_analyses:
+            lines.append(f"- **Passed on retry (not counted as failures):** {len(retry_pass_analyses)}")
     elif num_failures > 0:
         lines.append(f"### ❌ **{num_failures} TEST(S) FAILED**")
         lines.append("")
@@ -3625,10 +3689,16 @@ async def main():
         lines.append(f"- **Failed:** {num_failures}")
         lines.append("")
         lines.append("**Failed Tests:**")
-        for i, fa in enumerate(analysis_with_reruns['failure_analyses'], 1):
+        for i, fa in enumerate(real_failure_analyses, 1):
             # Show the test file name (e.g., testConnectionCreation.cy.ts) not the JUnit test name
             test_file_name = Path(fa.failure.test_file).name if fa.failure.test_file else fa.failure.test_name
             lines.append(f"{i}. `{test_file_name}`")
+        if retry_pass_analyses:
+            lines.append("")
+            lines.append(f"**Passed on retry (not counted as failures):** {len(retry_pass_analyses)}")
+            for fa in retry_pass_analyses:
+                test_file_name = Path(fa.failure.test_file).name if fa.failure.test_file else fa.failure.test_name
+                lines.append(f"- `{test_file_name}`")
     else:
         lines.append("### ⚠️ **NO TEST DATA AVAILABLE**")
         lines.append("")
@@ -4227,7 +4297,7 @@ async def main():
         lines.append("## 🔍 Detailed Test Failure Analysis")
         lines.append("")
 
-        for i, fa in enumerate(analysis_with_reruns['failure_analyses'], 1):
+        for i, fa in enumerate(real_failure_analyses, 1):
             # Use the test file name as the heading (e.g., testConnectionCreation.cy.ts)
             test_file_name = Path(fa.failure.test_file).name if fa.failure.test_file else fa.failure.test_name
             is_rp = getattr(fa.failure, '_is_retry_pass', False)

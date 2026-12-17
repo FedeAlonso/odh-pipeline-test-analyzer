@@ -736,6 +736,11 @@ CONTEXT:
 - Screenshots: {screenshots_dir}/
 - Videos: {videos_dir}/
 - Real failures: {failures_list}
+- Real failures scope: the "Real failures" list above is the ONLY source of failure patterns.
+  Do NOT create patterns for Extended-stage/Featureflagged failures (AutoML, AutoRAG, EvalHub,
+  Playground, MCP, etc.), retries, or "passed on retry" tests. Extended-stage results are
+  pipeline context only: mention the Extended stage at most once as a pipeline line, not as a
+  failure pattern, and never add it to the Total/Passed/Failed counts.
 
 - Pipeline failure step: {pipeline_failure or 'none (pipeline succeeded)'}
 - Lock ticket: {jira_ticket or 'none'}
@@ -744,6 +749,10 @@ CONTEXT:
 - TFA report link: {report_artifact_url or 'not available'}
 {dsc_alert_block}
 STEP 1 — INVESTIGATE EACH REAL FAILURE
+Only investigate the tests in the "Real failures" list above. Do NOT investigate or create
+patterns for Extended-stage/Featureflagged failures, retries, or "passed on retry" tests.
+Ignore the Extended Tests section of the TFA report and any `Extended stage results` in the
+console; those are pipeline context only.
 For each real failure listed above, do ALL of the following (skip nothing):
 1a. Read the MD report section for this test — note error message and failure category.
 1b. Look at screenshots in {screenshots_dir}/ for this test — describe what the UI shows.
@@ -826,7 +835,13 @@ The context log at {slack_context_log} is mandatory — it proves you gathered c
     - Flaky tests: NEVER mention flaky tests at all. No count, no names, no "Flaky Tests" section, no "passed on retry" references. The word "flaky" must NOT appear in the Slack message.
     - TFA report link: include "{report_artifact_url}" if available.
     - Deployment info: operator SHA, build date, RHOAI version, dashboard commit.
-    - Failure patterns with root cause analysis — explain WHY, not just what. For each real failure, include the team @-mention from the CONTEXT above (copy the `<!subteam^...|...>` exactly as given).
+    - Failure patterns: exactly one section per test in the "Real failures" list, and ONLY those.
+      Do NOT create patterns for Extended-stage/Featureflagged failures, retries, or "passed on
+      retry" tests. If the Extended stage failed, mention it at most once as a pipeline line, not
+      as a pattern. The header Total/Passed/Failed must be the smoke/sanity counts from the MD
+      report; never add extended/retry failures to them.
+      Explain WHY, not just what. For each real failure, include the team @-mention from the
+      CONTEXT above (copy the `<!subteam^...|...>` exactly as given).
     - Related PRs with status (merged/open) and whether the fix is in this build's image. USE THE PR DATA FROM PHASE 2.
     - Related Jira tickets with ACTUAL current status and assignee FROM PHASE 2. NEVER write "status unknown".
     - Trend analysis: compare vs previous builds using ACTUAL thread data from Phase 1. Reference what team members said. Show trajectory.
@@ -847,6 +862,14 @@ The context log at {slack_context_log} is mandatory — it proves you gathered c
     - Read {slack_context_log} — it MUST have at least 5 lines starting with [SEARCH], [THREAD], or [JIRA].
     - Read {slack_analysis_path} — it MUST exist and have content.
     If {slack_context_log} has fewer than 5 tagged lines, you skipped Phase 1 or 2. Go back and redo them.
+
+5f. Before finishing, verify {slack_analysis_path}:
+    - The number of `Failure Pattern` headings must equal the number of tests in the
+      "Real failures" list (a hook/cleanup failure still counts as the one pattern for its spec).
+    - No `Failure Pattern` heading may mention Extended/AutoML/AutoRAG/EvalHub/Playground/MCP;
+      those are pipeline context, not patterns.
+    - The header Total/Passed/Failed must match the smoke/sanity counts in the MD report.
+    Rewrite the file if any check fails.
 """
     else:
         prompt += "\nSTEP 5 — SLACK: Skipped (no tokens configured).\n"

@@ -175,9 +175,11 @@ class ArtifactParser:
 
             # Find spec file from root testsuite's file attribute
             spec_file = ''
+            spec_path = ''
             for ts in root.findall('testsuite'):
                 f = ts.get('file', '')
                 if f and '.cy.ts' in f:
+                    spec_path = f
                     spec_file = os.path.basename(f).replace('.cy.ts', '')
                     break
 
@@ -206,7 +208,10 @@ class ArtifactParser:
                             'class': classname,
                             'error': full_error.strip(),
                             'stack': failure_text,
-                            'file': test_file
+                            'file': test_file,
+                            # Full spec path when available; used to attach JUnit-only
+                            # failures (e.g. afterAll/afterEach hooks) that have no screenshot.
+                            'file_path': testcase.get('file', '') or spec_path or test_file
                         }
                         result['failures'].append(failure_data)
                         result['all_tests'].append({
